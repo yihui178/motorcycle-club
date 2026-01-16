@@ -1,0 +1,35 @@
+﻿mybatis-plus:
+  mapper-locations: classpath:mapper/*.xml  # ✅ 确保这个配置存在
+  type-aliases-package: com.example.core.entity
+  configuration:
+    map-underscore-to-camel-case: true
+server:
+  port: 8082
+  address: 127.0.0.1
+spring:
+  application:
+    name: core-service
+
+
+#  datasource:
+#    driver-class-name: com.mysql.cj.jdbc.Driver
+#    url: jdbc:mysql://127.0.0.1:3306/userdb?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai
+#    username: ${DB_USERNAME:root}
+#    password: ${DB_PASSWORD:123456}
+#    type: com.alibaba.druid.pool.DruidDataSource
+#  data:
+#    redis:
+#      host: 127.0.0.1
+#      port: 6379
+#  cloud:
+#    nacos:
+#      discovery:
+#        server-addr: 127.0.0.1:8848
+#pagehelper:
+#  helperDialect: mysql
+#  reasonable: true
+#  supportMethodsArguments: true
+#jwt:
+#  secret: ${JWT_SECRET:dev-secret-key-for-development-only-A8dJ9mK2pQ5rT7vY3xZ6bN4cM8fH1gL0}
+#  access-token-expire-ms: 300000   # Access Token
+#  refresh-token-expire-ms: 3600000 # Refresh Token

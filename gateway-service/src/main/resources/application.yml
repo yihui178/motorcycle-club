@@ -1,0 +1,83 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: gateway-service
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+    gateway:
+      discovery:
+        locator:
+          enabled: true
+          lower-case-service-id: true
+      routes:
+        # ========== SSE 通知路由（移到 core-service）==========
+        - id: notification-sse-route
+          uri: lb://core-service
+          predicates:
+            - Path=/api/notification/sse
+          filters:
+            - StripPrefix=1
+        # ========== 会员状态查询 ==========
+        - id: member-status-route
+          uri: lb://core-service
+          predicates:
+            - Path=/api/user/is-member
+          filters:
+            - StripPrefix=1
+            - RewritePath=/user/is-member, /member/is-member
+        # ========== 会员管理用户列表 ==========
+        - id: member-user-list-route
+          uri: lb://core-service
+          predicates:
+            - Path=/api/user/list-for-member
+          filters:
+            - StripPrefix=1
+            - RewritePath=/user/list-for-member, /member/list-for-member
+        # ========== 认证服务路由 ==========
+        - id: auth-service-route
+          uri: lb://auth-service
+          predicates:
+            - Path=/api/auth/**, /api/user/**, /api/menu/**, /api/exportExcelUser, /api/importUsers, /api/exportUsers
+          filters:
+            - StripPrefix=1
+        # ========== 核心业务服务路由（新增 news 和 notification）==========
+        - id: core-service-route
+          uri: lb://core-service
+          predicates:
+            - Path=/api/member/**, /api/course/**, /api/highlight/**, /api/activity/**, /api/enrollment/**, /api/news/**, /api/notification/**
+          filters:
+            - StripPrefix=1
+        # ========== 内容服务路由（只保留 upload）==========
+        - id: content-service-route
+          uri: lb://content-service
+          predicates:
+            - Path=/api/upload/**
+          filters:
+            - StripPrefix=1
+      # 全局 CORS 配置
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOrigins: "http://localhost:5777"
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - DELETE
+              - OPTIONS
+            allowedHeaders: "*"
+            allowCredentials: true
+            maxAge: 168000
+## JWT 配置
+#jwt:
+#  secret: ${JWT_SECRET:dev-secret-key-for-development-only-A8dJ9mK2pQ5rT7vY3xZ6bN4cM8fH1gL0}
+#  access-token-expire-ms: 300000   # Access Token
+#  refresh-token-expire-ms: 3600000 # Refresh Token
+# 日志配置
+logging:
+  level:
+    org.springframework.cloud.gateway: DEBUG
+    com.alibaba.nacos: INFO

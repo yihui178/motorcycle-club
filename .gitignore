@@ -1,0 +1,16 @@
+# 环境变量文件（包含敏感信息，不能提交到 Git）
+.env
+*.env
+.env.local
+.env.*.local
+# IDEA 配置
+.idea/
+*.iml
+.vscode/
+# 开发环境配置文件
+**/application-dev.yml
+**/application-local.yml
+**/*-dev.yml
+# 构建输出
+target/
+build/

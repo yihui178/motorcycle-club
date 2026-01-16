@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.core.mapper.CourseMapper">
+
+    <!-- resultMap 可以用来映射字段 -->
+    <resultMap id="CourseResultMap" type="com.example.core.entity.Course">
+        <id property="id" column="id"/>
+        <result property="courseName" column="course_name"/>
+        <result property="category" column="category"/>
+        <result property="description" column="description"/>
+        <result property="online" column="online"/>
+        <result property="scheduleTime" column="schedule_time"/>
+        <result property="duration" column="duration"/>
+        <result property="instructor" column="instructor"/>
+        <result property="location" column="location"/>
+        <!-- ✅ 新增字段映射 -->
+        <result property="maxStudents" column="max_students"/>
+        <result property="contactPhone" column="contact_phone"/>
+    </resultMap>
+
+    <!-- 根据关键字查询（用于 PageHelper 分页） -->
+    <select id="selectByKeyword" resultMap="CourseResultMap" parameterType="java.lang.String">
+        SELECT
+        id,
+        course_name,
+        category,
+        description,
+        online,
+        schedule_time,
+        duration,
+        instructor,
+        location,
+        max_students,
+        contact_phone
+        FROM course
+        <where>
+            <if test="keyword != null and keyword.trim() != ''">
+                (course_name LIKE CONCAT('%', #{keyword}, '%')
+                OR description LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+    </select>
+
+    <insert id="insertCourseHighlight">
+        INSERT INTO course_highlight(course_id, highlight_id)
+        VALUES (#{courseId}, #{highlightId})
+    </insert>
+
+    <delete id="deleteHighlightsByCourseId">
+        DELETE FROM course_highlight WHERE course_id = #{courseId}
+    </delete>
+
+    <select id="selectHighlightsByCourseIds" resultType="map">
+        SELECT ch.course_id, h.id, h.name
+        FROM course_highlight ch
+        JOIN highlight h ON ch.highlight_id = h.id
+        WHERE ch.course_id IN
+        <foreach collection="courseIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+</mapper>

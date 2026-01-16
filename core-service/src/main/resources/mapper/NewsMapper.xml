@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.core.mapper.NewsMapper">
+    <resultMap id="NewsResultMap" type="com.example.core.entity.News">
+        <id property="id" column="id"/>
+        <result property="newsName" column="news_name"/>
+        <result property="newsContent" column="news_content"/>
+        <result property="newsCategory" column="news_category"/>
+        <result property="newsDescription" column="news_description"/>
+        <result property="hasImage" column="has_image"/>
+        <result property="imageUrl" column="image_url"/>
+        <result property="newsTags" column="news_tags"/>
+        <result property="deleted" column="deleted"/>
+        <result property="createTime" column="create_time"/>
+        <result property="updateTime" column="update_time"/>
+        <!-- ✅ 新增字段 -->
+        <result property="status" column="status"/>
+        <result property="creatorId" column="creator_id"/>
+        <result property="creatorName" column="creator_name"/>
+    </resultMap>
+
+    <!-- 普通用户/会员查询（只看已通过的） -->
+    <select id="selectByKeywordAndCategory" resultMap="NewsResultMap">
+        SELECT * FROM news
+        WHERE deleted = 0 AND status = 'approved'
+        <if test="keyword != null and keyword.trim() != ''">
+            AND (
+            news_name LIKE CONCAT('%', #{keyword}, '%')
+            OR news_content LIKE CONCAT('%', #{keyword}, '%')
+            )
+        </if>
+        <if test="category != null and category.trim() != ''">
+            AND FIND_IN_SET(#{category}, news_category) > 0
+        </if>
+        ORDER BY create_time DESC, id DESC
+    </select>
+
+    <!-- ✅ 管理员查询（可看所有状态） -->
+    <select id="selectAllForAdmin" resultMap="NewsResultMap">
+        SELECT * FROM news
+        WHERE deleted = 0
+        <if test="keyword != null and keyword.trim() != ''">
+            AND (
+            news_name LIKE CONCAT('%', #{keyword}, '%')
+            OR news_content LIKE CONCAT('%', #{keyword}, '%')
+            )
+        </if>
+        <if test="category != null and category.trim() != ''">
+            AND FIND_IN_SET(#{category}, news_category) > 0
+        </if>
+        <if test="status != null and status.trim() != ''">
+            AND status = #{status}
+        </if>
+        ORDER BY
+        FIELD(status, 'pending', 'approved', 'rejected'),
+        create_time DESC, id DESC
+    </select>
+</mapper>

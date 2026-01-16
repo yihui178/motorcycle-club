@@ -1,0 +1,22 @@
+# auth-service/src/main/resources/bootstrap.yml
+spring:
+  application:
+    name: auth-service  # 必需：服务名
+#  profiles:
+#    active: dev
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848  # 必需：Nacos 地址
+      config:
+        server-addr: 127.0.0.1:8848  # 必需：Nacos Config 地址
+        file-extension: yml           # 必需：配置文件格式
+        # 引入共享配置
+        shared-configs:
+          - data-id: jwt-common.yml
+            group: DEFAULT_GROUP
+            refresh: true
+#        extension-configs: # ← 确认有这部分
+#          - data-id: application-${spring.profiles.active}.yml
+#            group: DEFAULT_GROUP
+#            refresh: false

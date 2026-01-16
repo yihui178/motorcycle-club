@@ -1,0 +1,42 @@
+﻿server:
+  port: 8083
+  address: 127.0.0.1
+spring:
+  application:
+    name: content-service
+  profiles:
+    active: dev
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+#  datasource:
+#    driver-class-name: com.mysql.cj.jdbc.Driver
+#    url: jdbc:mysql://127.0.0.1:3306/userdb?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai
+#    username: ${DB_USERNAME:root}
+#    password: ${DB_PASSWORD:123456}
+#    type: com.alibaba.druid.pool.DruidDataSource
+#  data:
+#    redis:
+#      host: 127.0.0.1
+#      port: 6379
+#  cloud:
+#    nacos:
+#      discovery:
+#        server-addr: 127.0.0.1:8848
+#jwt:
+#  secret: ${JWT_SECRET:dev-secret-key-for-development-only-A8dJ9mK2pQ5rT7vY3xZ6bN4cM8fH1gL0}
+#  access-token-expire-ms: 1800000    # 30分钟
+#  refresh-token-expire-ms: 604800000 # 7天
+aliyun:
+  oss:
+    endpoint: oss-cn-beijing.aliyuncs.com
+    access-key-id: ${ALIYUN_OSS_ACCESS_KEY_ID}
+    access-key-secret: ${ALIYUN_OSS_ACCESS_KEY_SECRET}
+    bucket-name: ${ALIYUN_OSS_BUCKET_NAME}
+    cdn-domain: ${ALIYUN_OSS_CDN_DOMAIN}
+#pagehelper:
+#  helperDialect: mysql
+#  reasonable: true
+#  supportMethodsArguments: true
