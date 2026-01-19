@@ -99,34 +99,26 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
 
         this.save(news);
 
-        // 如果是会员发布，通知所有管理员
+        // 如果是会员发布，异步通知所有管理员（通过 RabbitMQ）
         if (!isAdmin) {
             try {
                 List<Long> adminUserIds = getAllAdminUserIds();
-
                 String title = "新动态待审核";
                 String content = String.format(
                         "%s 发布了新动态【%s】，请及时审核",
                         news.getCreatorName(),
                         news.getNewsName()
                 );
-
-                for (Long adminUserId : adminUserIds) {
-                    try {
-                        notificationService.sendNotification(
-                                adminUserId,
-                                title,
-                                content,
-                                "NEWS"
-                        );
-                    } catch (Exception e) {
-                        log.error("发送通知给管理员失败: adminUserId={}", adminUserId, e);
-                    }
-                }
-
-                log.info("已通知 {} 位管理员审核新动态", adminUserIds.size());
+                // 异步发送
+                notificationService.batchSendNotificationsAsync(
+                        adminUserIds,
+                        title,
+                        content,
+                        "NEWS"
+                );
+                log.info("✅ 已提交审核通知任务: {} 位管理员", adminUserIds.size());
             } catch (Exception e) {
-                log.error("获取管理员列表失败", e);
+                log.error("❌ 提交审核通知任务失败", e);
             }
         }
 
@@ -147,7 +139,7 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         news.setStatus("approve".equals(action) ? "approved" : "rejected");
         this.updateById(news);
 
-        // 发送审核结果通知给创建者
+        // 异步发送审核结果通知给创建者（通过 RabbitMQ）
         if (news.getCreatorId() != null) {
             try {
                 String title = "approve".equals(action) ? "动态审核通过" : "动态审核未通过";
@@ -158,14 +150,18 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
                                 ? "已通过审核并发布"
                                 : "未通过审核，请修改后重新提交"
                 );
-                notificationService.sendNotification(
+
+                // 异步发送
+                notificationService.sendNotificationAsync(
                         news.getCreatorId(),
                         title,
                         content,
                         "NEWS"
                 );
+
+                log.info("✅ 已提交审核结果通知任务: userId={}, newsId={}", news.getCreatorId(), newsId);
             } catch (Exception e) {
-                log.error("❌ 发送审核通知失败", e);
+                log.error("❌ 提交审核结果通知任务失败", e);
             }
         }
 

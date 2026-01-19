@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
 public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> implements ActivityService {
 
     private final ActivityMapper activityMapper;
-    private final NotificationService notificationService;  // ✅ 替换 ContentServiceClient
+    private final NotificationService notificationService;
     private final MemberService memberService;
 
     // ========== 查询操作 ==========
@@ -71,12 +71,11 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> i
             return HttpResult.error(500, "新增活动失败");
         }
 
-        // ✅ 通知所有会员新活动发布（直接调用本地服务）
+        // 异步通知所有会员新活动发布（通过 RabbitMQ）
         try {
             List<Long> memberUserIds = memberService.list().stream()
                     .map(Member::getUserId)
                     .toList();
-
             if (!memberUserIds.isEmpty()) {
                 String title = "新活动发布通知";
                 String content = String.format(
@@ -86,19 +85,17 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> i
                         activity.getStartTime(),
                         activity.getLocation()
                 );
-
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
+                // 异步发送
+                notificationService.batchSendNotificationsAsync(
                         memberUserIds,
                         title,
                         content,
                         "ACTIVITY"
                 );
-
-                log.info("✅ 已通知 {} 位会员新活动发布: {}", memberUserIds.size(), activity.getActivityName());
+                log.info("✅ 已提交通知任务: {} 位会员, 活动: {}", memberUserIds.size(), activity.getActivityName());
             }
         } catch (Exception e) {
-            log.error("❌ 发送活动通知失败", e);
+            log.error("❌ 提交活动通知任务失败", e);
         }
 
         return HttpResult.ok("新增成功");

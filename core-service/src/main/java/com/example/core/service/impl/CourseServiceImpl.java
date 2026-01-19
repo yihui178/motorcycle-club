@@ -92,12 +92,11 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
 
         saveOrUpdateHighlights(course);
 
-        // ✅ 通知所有会员新课程上线（直接调用本地服务）
+        //  异步通知所有会员新课程上线（通过 RabbitMQ）
         try {
             List<Long> memberUserIds = memberService.list().stream()
                     .map(Member::getUserId)
                     .toList();
-
             if (!memberUserIds.isEmpty()) {
                 String title = "新课程上线通知";
                 String content = String.format(
@@ -106,19 +105,17 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
                         course.getCategory(),
                         course.getOnline() ? "线上授课" : "线下实操"
                 );
-
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
+                // 异步发送
+                notificationService.batchSendNotificationsAsync(
                         memberUserIds,
                         title,
                         content,
                         "COURSE"
                 );
-
-                log.info("✅ 已通知 {} 位会员新课程上线: {}", memberUserIds.size(), course.getCourseName());
+                log.info("✅ 已提交通知任务: {} 位会员, 课程: {}", memberUserIds.size(), course.getCourseName());
             }
         } catch (Exception e) {
-            log.error("❌ 发送课程通知失败", e);
+            log.error("❌ 提交课程通知任务失败", e);
         }
 
         return HttpResult.ok("新增成功");

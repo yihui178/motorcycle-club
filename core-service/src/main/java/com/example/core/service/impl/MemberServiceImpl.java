@@ -36,7 +36,7 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
 
     private final MemberMapper memberMapper;
     private final CacheManager cacheManager;
-    private final NotificationService notificationService;  // ✅ 替换 ContentServiceClient
+    private final NotificationService notificationService;
     private final RoleService roleService;
     private final UserRoleService userRoleService;
 
@@ -59,16 +59,18 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
     @CacheEvict(value = "user:member:status", key = "#dto.userId")
     @Transactional(rollbackFor = Exception.class)
     public HttpResult<String> addMember(MemberDTO dto) {
+        // 1. 检查是否已是会员
         if (this.lambdaQuery().eq(Member::getUserId, dto.getUserId()).exists()) {
             return HttpResult.error(400, "该用户已经是会员");
         }
+
+        // 2. 保存会员信息
         if (!this.save(toEntity(dto))) {
             return HttpResult.error(500, "新增会员失败");
         }
-
-        // ✅ 1. 发送欢迎通知给新会员（直接调用本地服务）
+        // 3. 异步发送欢迎通知给新会员（通过 RabbitMQ）
         try {
-            notificationService.sendNotification(
+            notificationService.sendNotificationAsync(
                     dto.getUserId(),
                     "欢迎加入俱乐部！",
                     String.format(
@@ -77,27 +79,25 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
                     ),
                     "SYSTEM"
             );
-            log.info("✅ 已发送欢迎通知给新会员: userId={}", dto.getUserId());
+            log.info("✅ 已提交欢迎通知任务: userId={}", dto.getUserId());
         } catch (Exception e) {
-            log.error("❌ 发送欢迎通知失败", e);
+            log.error("❌ 提交欢迎通知任务失败", e);
         }
-
-        // ✅ 2. 通知所有管理员（直接调用本地服务）
+        // 4. 异步通知所有管理员（通过 RabbitMQ）
         try {
             List<Long> adminIds = getAllAdminUserIds();
             if (!adminIds.isEmpty()) {
-                notificationService.batchSendNotifications(
+                notificationService.batchSendNotificationsAsync(
                         adminIds,
                         "新会员加入",
                         String.format("新会员【%s】已加入俱乐部", dto.getMemberName()),
                         "SYSTEM"
                 );
-                log.info("✅ 已通知 {} 位管理员新会员加入", adminIds.size());
+                log.info("✅ 已提交管理员通知任务: {} 位管理员", adminIds.size());
             }
         } catch (Exception e) {
-            log.error("❌ 通知管理员失败", e);
+            log.error("❌ 提交管理员通知任务失败", e);
         }
-
         return HttpResult.ok("新增成功");
     }
 
@@ -129,29 +129,28 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
         if (memberId == null) {
             return HttpResult.error(400, "会员ID不能为空");
         }
+
         Member member = this.getById(memberId);
         if (member == null) {
             return HttpResult.error(404, "会员不存在");
         }
+
         if (!this.removeById(memberId)) {
             return HttpResult.error(500, "删除会员失败");
         }
-
         clearMemberCache(member.getUserId());
-
-        // ✅ 发送会员资格取消通知（直接调用本地服务）
+        // 异步发送会员资格取消通知（通过 RabbitMQ）
         try {
-            notificationService.sendNotification(
+            notificationService.sendNotificationAsync(
                     member.getUserId(),
                     "会员资格已取消",
                     "您的俱乐部会员资格已被取消，如有疑问请联系管理员。",
                     "SYSTEM"
             );
-            log.info("✅ 已发送会员资格取消通知: userId={}", member.getUserId());
+            log.info("✅ 已提交取消通知任务: userId={}", member.getUserId());
         } catch (Exception e) {
-            log.error("❌ 发送取消通知失败", e);
+            log.error("❌ 提交取消通知任务失败", e);
         }
-
         return HttpResult.ok("删除成功");
     }
 

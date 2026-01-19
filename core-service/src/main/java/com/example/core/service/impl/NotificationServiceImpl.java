@@ -3,7 +3,9 @@ package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.example.common.result.HttpResult;
+import com.example.core.config.RabbitMQConfig;
 import com.example.core.dto.NotificationDTO;
+import com.example.core.dto.NotificationMessage;
 import com.example.core.entity.Notification;
 import com.example.core.mapper.NotificationMapper;
 import com.example.core.service.NotificationService;
@@ -11,8 +13,8 @@ import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.BeanUtils;
-import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,7 +28,9 @@ public class NotificationServiceImpl extends ServiceImpl<NotificationMapper, Not
         implements NotificationService {
 
     private final NotificationMapper notificationMapper;
-    private final ApplicationContext applicationContext;
+    private final RabbitTemplate rabbitTemplate;
+
+    // ========== 查询接口实现（保持不变）==========
 
     @Override
     public PageInfo<NotificationDTO> pageNotifications(Long userId, int page, int pageSize) {
@@ -79,66 +83,63 @@ public class NotificationServiceImpl extends ServiceImpl<NotificationMapper, Not
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void sendNotification(Long userId, String title, String content, String type) {
-        Notification notification = new Notification();
-        notification.setUserId(userId);
-        notification.setTitle(title);
-        notification.setContent(content);
-        notification.setType(type);
-        notification.setIsRead(false);
-        this.save(notification);
+    public HttpResult<String> clearAllByUserId(Long userId) {
+        this.lambdaUpdate().eq(Notification::getUserId, userId).remove();
+        return HttpResult.ok("清空成功");
+    }
 
-        // SSE 推送（如果有连接）
+    // ========== 发送接口（改为异步）==========
+
+    /**
+     * 发送通知（异步）
+     */
+    @Override
+    public void sendNotificationAsync(Long userId, String title, String content, String type) {
         try {
-            applicationContext.getBean(com.example.core.controller.NotificationController.class)
-                    .sendToUser(userId, toDTO(notification));
+            NotificationMessage message = NotificationMessage.single(userId, title, content, type);
+
+            // 发送到 RabbitMQ
+            rabbitTemplate.convertAndSend(
+                    RabbitMQConfig.NOTIFICATION_EXCHANGE,
+                    "notification.single",  // Routing Key
+                    message
+
+            );
+
+            log.info("✅ 异步通知消息已发送: userId={}, title={}", userId, title);
         } catch (Exception e) {
-            log.warn("SSE 推送失败: userId={}", userId);
+            log.error("❌ 发送异步通知失败: userId={}, title={}", userId, title, e);
         }
     }
 
+    /**
+     * 批量发送通知（异步）
+     */
     @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void batchSendNotifications(List<Long> userIds, String title, String content, String type) {
+    public void batchSendNotificationsAsync(List<Long> userIds, String title,
+                                            String content, String type) {
         if (userIds == null || userIds.isEmpty()) {
             log.warn("⚠️ 批量发送通知失败：用户ID列表为空");
             return;
         }
 
-        List<Notification> notifications = userIds.stream()
-                .map(userId -> {
-                    Notification notification = new Notification();
-                    notification.setUserId(userId);
-                    notification.setTitle(title);
-                    notification.setContent(content);
-                    notification.setType(type);
-                    notification.setIsRead(false);
-                    return notification;
-                })
-                .collect(Collectors.toList());
-
-        this.saveBatch(notifications);
-        log.info("✅ 批量通知已保存: {} 位用户, title={}", userIds.size(), title);
-
-        // SSE 推送
         try {
-            var controller = applicationContext.getBean(
-                    com.example.core.controller.NotificationController.class
+            NotificationMessage message = NotificationMessage.batch(userIds, title, content, type);
+
+            // 发送到 RabbitMQ
+            rabbitTemplate.convertAndSend(
+                    RabbitMQConfig.NOTIFICATION_EXCHANGE,
+                    "notification.batch",  // Routing Key
+                    message
             );
-            for (Notification notification : notifications) {
-                controller.sendToUser(notification.getUserId(), toDTO(notification));
-            }
+
+            log.info("✅ 批量异步通知消息已发送: {} 位用户, title={}", userIds.size(), title);
         } catch (Exception e) {
-            log.warn("批量 SSE 推送部分失败: {}", e.getMessage());
+            log.error("❌ 发送批量异步通知失败: {} 位用户, title={}", userIds.size(), title, e);
         }
     }
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public HttpResult<String> clearAllByUserId(Long userId) {
-        this.lambdaUpdate().eq(Notification::getUserId, userId).remove();
-        return HttpResult.ok("清空成功");
-    }
+    // ========== 私有辅助方法 ==========
 
     private NotificationDTO toDTO(Notification notification) {
         NotificationDTO dto = new NotificationDTO();

@@ -1,3 +1,4 @@
+// core-service/src/main/java/com/example/core/service/NotificationService.java
 package com.example.core.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -8,42 +9,29 @@ import com.github.pagehelper.PageInfo;
 
 import java.util.List;
 
-/**
- * @author yihui
- */
 public interface NotificationService extends IService<Notification> {
-    /**
-     * 分页查询用户通知
-     */
+
+    // ========== 查询接口 ==========
+
     PageInfo<NotificationDTO> pageNotifications(Long userId, int page, int pageSize);
 
-    /**
-     * 标记为已读
-     */
-    HttpResult<String> markAsRead(Long notificationId, Long userId);
-
-    /**
-     * 全部标记为已读
-     */
-    HttpResult<String> markAllAsRead(Long userId);
-
-    /**
-     * 清空当前用户所有消息
-     */
-    HttpResult<String> clearAllByUserId(Long userId);
-
-    /**
-     * 获取未读数量
-     */
     int getUnreadCount(Long userId);
 
-    /**
-     * 发送通知
-     */
-    void sendNotification(Long userId, String title, String content, String type);
+    HttpResult<String> markAsRead(Long notificationId, Long userId);
+
+    HttpResult<String> markAllAsRead(Long userId);
+
+    HttpResult<String> clearAllByUserId(Long userId);
+
+    // ========== 发送接口（改为异步）==========
 
     /**
-     * ✅ 批量发送通知（添加这个方法）
+     * 发送通知（异步，通过 RabbitMQ）
      */
-    void batchSendNotifications(List<Long> userIds, String title, String content, String type);
+    void sendNotificationAsync(Long userId, String title, String content, String type);
+
+    /**
+     * 批量发送通知（异步，通过 RabbitMQ）
+     */
+    void batchSendNotificationsAsync(List<Long> userIds, String title, String content, String type);
 }

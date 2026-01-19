@@ -107,7 +107,7 @@ public class ActivityEnrollmentServiceImpl
             return HttpResult.error(500, "报名失败");
         }
 
-        // 5. ✅ 通知所有管理员审核（直接调用本地服务）
+        //  5. 异步通知所有管理员审核（通过 RabbitMQ）
         try {
             List<Long> adminIds = getAllAdminUserIds();
             if (!adminIds.isEmpty()) {
@@ -117,21 +117,18 @@ public class ActivityEnrollmentServiceImpl
                         dto.getMemberName(),
                         activity.getActivityName()
                 );
-
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
+                // 异步发送
+                notificationService.batchSendNotificationsAsync(
                         adminIds,
                         title,
                         content,
-                        NOTIFICATION_TYPE_ACTIVITY
+                        "ACTIVITY"
                 );
-
-                log.info("✅ 已通知 {} 位管理员审核活动报名", adminIds.size());
+                log.info("✅ 已提交通知任务: {} 位管理员", adminIds.size());
             }
         } catch (Exception e) {
-            log.error("❌ 通知管理员失败", e);
+            log.error("❌ 提交通知任务失败（不影响业务）", e);
         }
-
         return HttpResult.ok("报名成功，请等待审核");
     }
 
@@ -143,32 +140,26 @@ public class ActivityEnrollmentServiceImpl
         if (!STATUS_APPROVED.equals(status) && !STATUS_REJECTED.equals(status)) {
             return HttpResult.error(400, "状态参数错误");
         }
-
         // 2. 查询报名记录
         ActivityEnrollment enrollment = this.getById(enrollmentId);
         if (enrollment == null) {
             return HttpResult.error(404, "报名记录不存在");
         }
-
         // 3. 检查当前状态
         if (!STATUS_PENDING.equals(enrollment.getEnrollmentStatus())) {
             return HttpResult.error(400, "该报名已审核，无需重复操作");
         }
-
         // 4. 获取活动信息
         Activity activity = activityService.getById(enrollment.getActivityId());
-
         // 5. 更新状态
         enrollment.setEnrollmentStatus(status);
         boolean success = this.updateById(enrollment);
         if (!success) {
             return HttpResult.error(500, "审核失败");
         }
-
         // 6. 更新活动报名人数
         updateActivityParticipants(enrollment.getActivityId());
-
-        // 7. ✅ 发送审核结果通知给报名者（直接调用本地服务）
+        // 7. 异步发送审核结果通知给报名者（通过 RabbitMQ）
         if (enrollment.getMemberId() != null) {
             try {
                 String title = STATUS_APPROVED.equals(status) ? "报名审核通过" : "报名审核未通过";
@@ -177,21 +168,18 @@ public class ActivityEnrollmentServiceImpl
                         activity != null ? activity.getActivityName() : "未知活动",
                         STATUS_APPROVED.equals(status) ? "已通过审核，请按时参加" : "未通过审核"
                 );
-
-                // ✅ 直接调用本地 NotificationService
-                notificationService.sendNotification(
+                // 异步发送
+                notificationService.sendNotificationAsync(
                         enrollment.getMemberId(),
                         title,
                         content,
-                        NOTIFICATION_TYPE_ACTIVITY
+                        "ACTIVITY"
                 );
-
-                log.info("✅ 已发送审核结果通知: enrollmentId={}, status={}", enrollmentId, status);
+                log.info("✅ 已提交审核通知任务: enrollmentId={}, status={}", enrollmentId, status);
             } catch (Exception e) {
-                log.error("❌ 发送审核通知失败", e);
+                log.error("❌ 提交审核通知任务失败", e);
             }
         }
-
         String message = STATUS_APPROVED.equals(status) ? "审核通过" : "审核拒绝";
         return HttpResult.ok(message);
     }
