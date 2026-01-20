@@ -1,3 +1,4 @@
+// core-service/src/main/java/com/example/core/service/impl/MemberServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -7,8 +8,8 @@ import com.example.core.entity.Member;
 import com.example.core.entity.Role;
 import com.example.core.entity.UserRole;
 import com.example.core.mapper.MemberMapper;
+import com.example.core.mq.NotificationProducer;  // ✅ 改为使用 MQ 生产者
 import com.example.core.service.MemberService;
-import com.example.core.service.NotificationService;  // ✅ 添加本地通知服务
 import com.example.core.service.RoleService;
 import com.example.core.service.UserRoleService;
 import com.github.pagehelper.PageHelper;
@@ -36,7 +37,7 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
 
     private final MemberMapper memberMapper;
     private final CacheManager cacheManager;
-    private final NotificationService notificationService;  // ✅ 替换 ContentServiceClient
+    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
     private final RoleService roleService;
     private final UserRoleService userRoleService;
 
@@ -66,9 +67,9 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
             return HttpResult.error(500, "新增会员失败");
         }
 
-        // ✅ 1. 发送欢迎通知给新会员（直接调用本地服务）
+        // ✅ 1. 通过 MQ 异步发送欢迎通知给新会员
         try {
-            notificationService.sendNotification(
+            notificationProducer.sendNotification(
                     dto.getUserId(),
                     "欢迎加入俱乐部！",
                     String.format(
@@ -77,25 +78,25 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
                     ),
                     "SYSTEM"
             );
-            log.info("✅ 已发送欢迎通知给新会员: userId={}", dto.getUserId());
+            log.info("✅ 已发送欢迎通知到 MQ: userId={}", dto.getUserId());
         } catch (Exception e) {
-            log.error("❌ 发送欢迎通知失败", e);
+            log.error("❌ 发送欢迎通知到 MQ 失败", e);
         }
 
-        // ✅ 2. 通知所有管理员（直接调用本地服务）
+        // ✅ 2. 通过 MQ 异步批量通知所有管理员
         try {
             List<Long> adminIds = getAllAdminUserIds();
             if (!adminIds.isEmpty()) {
-                notificationService.batchSendNotifications(
+                notificationProducer.batchSendNotifications(
                         adminIds,
                         "新会员加入",
                         String.format("新会员【%s】已加入俱乐部", dto.getMemberName()),
                         "SYSTEM"
                 );
-                log.info("✅ 已通知 {} 位管理员新会员加入", adminIds.size());
+                log.info("✅ 已发送管理员通知到 MQ: adminCount={}", adminIds.size());
             }
         } catch (Exception e) {
-            log.error("❌ 通知管理员失败", e);
+            log.error("❌ 发送管理员通知到 MQ 失败", e);
         }
 
         return HttpResult.ok("新增成功");
@@ -139,24 +140,24 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
 
         clearMemberCache(member.getUserId());
 
-        // ✅ 发送会员资格取消通知（直接调用本地服务）
+        // ✅ 通过 MQ 异步发送会员资格取消通知
         try {
-            notificationService.sendNotification(
+            notificationProducer.sendNotification(
                     member.getUserId(),
                     "会员资格已取消",
                     "您的俱乐部会员资格已被取消，如有疑问请联系管理员。",
                     "SYSTEM"
             );
-            log.info("✅ 已发送会员资格取消通知: userId={}", member.getUserId());
+            log.info("✅ 已发送取消通知到 MQ: userId={}", member.getUserId());
         } catch (Exception e) {
-            log.error("❌ 发送取消通知失败", e);
+            log.error("❌ 发送取消通知到 MQ 失败", e);
         }
 
         return HttpResult.ok("删除成功");
     }
 
     /**
-     * 本地方法：直接查询数据库获取所有管理员ID
+     * 获取所有管理员的用户ID
      */
     private List<Long> getAllAdminUserIds() {
         // 1. 查询管理员角色（admin 和 super）
@@ -184,30 +185,42 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
                 .toList();
     }
 
+    /**
+     * 清除会员缓存
+     */
     private void clearMemberCache(Long userId) {
         if (userId == null) {
             return;
         }
         try {
             cacheManager.getCache("user:member:status").evict(userId);
-            log.info("用户 {} 的会员缓存已清除", userId);
+            log.info("✅ 用户 {} 的会员缓存已清除", userId);
         } catch (Exception e) {
-            log.warn("清除会员缓存失败: userId={}", userId, e);
+            log.warn("⚠️ 清除会员缓存失败: userId={}", userId, e);
         }
     }
 
+    /**
+     * Entity 转 DTO
+     */
     private MemberDTO toDTO(Member member) {
         MemberDTO dto = new MemberDTO();
         BeanUtils.copyProperties(member, dto);
         return dto;
     }
 
+    /**
+     * DTO 转 Entity
+     */
     private Member toEntity(MemberDTO dto) {
         Member member = new Member();
         BeanUtils.copyProperties(dto, member);
         return member;
     }
 
+    /**
+     * 检查用户是否为会员（带缓存）
+     */
     @Override
     @Cacheable(value = "user:member:status", key = "#userId")
     public Boolean isUserMember(Long userId) {

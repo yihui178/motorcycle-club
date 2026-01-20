@@ -1,3 +1,4 @@
+// core-service/src/main/java/com/example/core/service/impl/ActivityServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -7,9 +8,9 @@ import com.example.core.dto.ActivityDTO;
 import com.example.core.entity.Activity;
 import com.example.core.entity.Member;
 import com.example.core.mapper.ActivityMapper;
+import com.example.core.mq.NotificationProducer;  // ✅ 改为 MQ 生产者
 import com.example.core.service.ActivityService;
 import com.example.core.service.MemberService;
-import com.example.core.service.NotificationService;  // ✅ 添加本地通知服务
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
@@ -29,10 +30,11 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> implements ActivityService {
+public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
+        implements ActivityService {
 
     private final ActivityMapper activityMapper;
-    private final NotificationService notificationService;  // ✅ 替换 ContentServiceClient
+    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
     private final MemberService memberService;
 
     // ========== 查询操作 ==========
@@ -71,7 +73,7 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> i
             return HttpResult.error(500, "新增活动失败");
         }
 
-        // ✅ 通知所有会员新活动发布（直接调用本地服务）
+        // ✅ 通过 MQ 异步批量通知所有会员新活动发布
         try {
             List<Long> memberUserIds = memberService.list().stream()
                     .map(Member::getUserId)
@@ -87,18 +89,19 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> i
                         activity.getLocation()
                 );
 
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
+                // ✅ 通过 MQ 批量发送通知
+                notificationProducer.batchSendNotifications(
                         memberUserIds,
                         title,
                         content,
                         "ACTIVITY"
                 );
 
-                log.info("✅ 已通知 {} 位会员新活动发布: {}", memberUserIds.size(), activity.getActivityName());
+                log.info("✅ 已发送活动通知到 MQ: activityId={}, memberCount={}",
+                        activity.getId(), memberUserIds.size());
             }
         } catch (Exception e) {
-            log.error("❌ 发送活动通知失败", e);
+            log.error("❌ 发送活动通知到 MQ 失败", e);
         }
 
         return HttpResult.ok("新增成功");

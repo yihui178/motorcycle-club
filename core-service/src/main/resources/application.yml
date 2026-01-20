@@ -9,6 +9,10 @@ server:
 spring:
   application:
     name: core-service
+logging:
+  level:
+    org.apache.rocketmq: DEBUG
+    org.springframework.boot.autoconfigure: DEBUG
 
 
 #  datasource:

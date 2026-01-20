@@ -1,3 +1,4 @@
+// core-service/src/main/java/com/example/core/service/impl/ActivityEnrollmentServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -8,9 +9,9 @@ import com.example.core.entity.ActivityEnrollment;
 import com.example.core.entity.Role;
 import com.example.core.entity.UserRole;
 import com.example.core.mapper.ActivityEnrollmentMapper;
+import com.example.core.mq.NotificationProducer;  // ✅ 改为 MQ 生产者
 import com.example.core.service.ActivityEnrollmentService;
 import com.example.core.service.ActivityService;
-import com.example.core.service.NotificationService;  // ✅ 改为本地服务
 import com.example.core.service.RoleService;
 import com.example.core.service.UserRoleService;
 import lombok.RequiredArgsConstructor;
@@ -35,7 +36,7 @@ public class ActivityEnrollmentServiceImpl
 
     private final ActivityEnrollmentMapper enrollmentMapper;
     private final ActivityService activityService;
-    private final NotificationService notificationService;  // ✅ 本地通知服务
+    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
     private final RoleService roleService;
     private final UserRoleService userRoleService;
 
@@ -60,7 +61,7 @@ public class ActivityEnrollmentServiceImpl
             long approvedCount = countApprovedEnrollments(activityId);
             activity.setCurrentParticipants((int) approvedCount);
             activityService.updateById(activity);
-            log.info("更新活动报名人数: activityId={}, count={}", activityId, approvedCount);
+            log.info("✅ 更新活动报名人数: activityId={}, count={}", activityId, approvedCount);
         }
     }
 
@@ -107,7 +108,7 @@ public class ActivityEnrollmentServiceImpl
             return HttpResult.error(500, "报名失败");
         }
 
-        // 5. ✅ 通知所有管理员审核（直接调用本地服务）
+        // 5. ✅ 通过 MQ 异步批量通知所有管理员审核
         try {
             List<Long> adminIds = getAllAdminUserIds();
             if (!adminIds.isEmpty()) {
@@ -118,18 +119,19 @@ public class ActivityEnrollmentServiceImpl
                         activity.getActivityName()
                 );
 
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
+                // ✅ 通过 MQ 发送批量通知
+                notificationProducer.batchSendNotifications(
                         adminIds,
                         title,
                         content,
                         NOTIFICATION_TYPE_ACTIVITY
                 );
 
-                log.info("✅ 已通知 {} 位管理员审核活动报名", adminIds.size());
+                log.info("✅ 已发送报名审核通知到 MQ: enrollmentId={}, adminCount={}",
+                        enrollment.getId(), adminIds.size());
             }
         } catch (Exception e) {
-            log.error("❌ 通知管理员失败", e);
+            log.error("❌ 发送报名审核通知到 MQ 失败", e);
         }
 
         return HttpResult.ok("报名成功，请等待审核");
@@ -168,7 +170,7 @@ public class ActivityEnrollmentServiceImpl
         // 6. 更新活动报名人数
         updateActivityParticipants(enrollment.getActivityId());
 
-        // 7. ✅ 发送审核结果通知给报名者（直接调用本地服务）
+        // 7. ✅ 通过 MQ 异步发送审核结果通知给报名者
         if (enrollment.getMemberId() != null) {
             try {
                 String title = STATUS_APPROVED.equals(status) ? "报名审核通过" : "报名审核未通过";
@@ -178,17 +180,18 @@ public class ActivityEnrollmentServiceImpl
                         STATUS_APPROVED.equals(status) ? "已通过审核，请按时参加" : "未通过审核"
                 );
 
-                // ✅ 直接调用本地 NotificationService
-                notificationService.sendNotification(
+                // ✅ 通过 MQ 发送通知
+                notificationProducer.sendNotification(
                         enrollment.getMemberId(),
                         title,
                         content,
                         NOTIFICATION_TYPE_ACTIVITY
                 );
 
-                log.info("✅ 已发送审核结果通知: enrollmentId={}, status={}", enrollmentId, status);
+                log.info("✅ 已发送审核结果通知到 MQ: enrollmentId={}, status={}",
+                        enrollmentId, status);
             } catch (Exception e) {
-                log.error("❌ 发送审核通知失败", e);
+                log.error("❌ 发送审核通知到 MQ 失败", e);
             }
         }
 
@@ -208,7 +211,7 @@ public class ActivityEnrollmentServiceImpl
     }
 
     /**
-     * 获取所有管理员的用户ID（直接查询数据库）
+     * 获取所有管理员的用户ID
      */
     private List<Long> getAllAdminUserIds() {
         // 1. 查询管理员角色（admin 和 super）
