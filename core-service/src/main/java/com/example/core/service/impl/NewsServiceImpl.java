@@ -10,34 +10,37 @@ import com.example.core.entity.User;
 import com.example.core.entity.UserRole;
 import com.example.core.mapper.NewsMapper;
 import com.example.core.service.NewsService;
-import com.example.core.service.NotificationService;
 import com.example.core.service.RoleService;
 import com.example.core.service.UserRoleService;
 import com.example.core.service.UserService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.pagehelper.Page;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
+import java.util.*;
 
+/**
+ * 新闻服务实现类
+ * @author yihui
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements NewsService {
 
     private final NewsMapper newsMapper;
-    private final NotificationService notificationService;
     private final UserService userService;
     private final RoleService roleService;
     private final UserRoleService userRoleService;
+    private final KafkaTemplate<String, String> kafkaTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Override
     public PageInfo<NewsDTO> pageNewsWithDTO(int page, int pageSize, String keyword, String category) {
@@ -99,34 +102,29 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
 
         this.save(news);
 
-        // 如果是会员发布，通知所有管理员
+        // ✅ 如果是会员发布，通知所有管理员（通过 Kafka）
         if (!isAdmin) {
             try {
                 List<Long> adminUserIds = getAllAdminUserIds();
 
-                String title = "新动态待审核";
-                String content = String.format(
-                        "%s 发布了新动态【%s】，请及时审核",
-                        news.getCreatorName(),
-                        news.getNewsName()
-                );
+                if (!adminUserIds.isEmpty()) {
+                    Map<String, Object> message = new HashMap<>();
+                    message.put("userIds", adminUserIds);
+                    message.put("title", "新动态待审核");
+                    message.put("content", String.format(
+                            "%s 发布了新动态【%s】，请及时审核",
+                            news.getCreatorName(),
+                            news.getNewsName()
+                    ));
+                    message.put("type", "NEWS");
+                    message.put("isBatch", true);
 
-                for (Long adminUserId : adminUserIds) {
-                    try {
-                        notificationService.sendNotification(
-                                adminUserId,
-                                title,
-                                content,
-                                "NEWS"
-                        );
-                    } catch (Exception e) {
-                        log.error("发送通知给管理员失败: adminUserId={}", adminUserId, e);
-                    }
+                    String json = objectMapper.writeValueAsString(message);
+                    kafkaTemplate.send("notification-topic", json);
+                    log.info("✅ 已通知 {} 位管理员审核新动态", adminUserIds.size());
                 }
-
-                log.info("已通知 {} 位管理员审核新动态", adminUserIds.size());
             } catch (Exception e) {
-                log.error("获取管理员列表失败", e);
+                log.error("❌ 通知管理员失败", e);
             }
         }
 
@@ -147,23 +145,25 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         news.setStatus("approve".equals(action) ? "approved" : "rejected");
         this.updateById(news);
 
-        // 发送审核结果通知给创建者
+        // ✅ 发送审核结果通知给创建者（通过 Kafka）
         if (news.getCreatorId() != null) {
             try {
-                String title = "approve".equals(action) ? "动态审核通过" : "动态审核未通过";
-                String content = String.format(
+                Map<String, Object> message = new HashMap<>();
+                message.put("userId", news.getCreatorId());
+                message.put("title", "approve".equals(action) ? "动态审核通过" : "动态审核未通过");
+                message.put("content", String.format(
                         "您发布的动态【%s】%s",
                         news.getNewsName(),
                         "approve".equals(action)
                                 ? "已通过审核并发布"
                                 : "未通过审核，请修改后重新提交"
-                );
-                notificationService.sendNotification(
-                        news.getCreatorId(),
-                        title,
-                        content,
-                        "NEWS"
-                );
+                ));
+                message.put("type", "NEWS");
+                message.put("isBatch", false);
+
+                String json = objectMapper.writeValueAsString(message);
+                kafkaTemplate.send("notification-topic", json);
+                log.info("✅ 已发送审核通知到 Kafka: newsId={}", newsId);
             } catch (Exception e) {
                 log.error("❌ 发送审核通知失败", e);
             }
@@ -214,6 +214,9 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
 
     // ========== 私有辅助方法 ==========
 
+    /**
+     * 获取所有管理员的用户ID
+     */
     private List<Long> getAllAdminUserIds() {
         List<Role> adminRoles = roleService.lambdaQuery()
                 .in(Role::getCode, "admin", "super")
@@ -236,6 +239,9 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
                 .toList();
     }
 
+    /**
+     * 创建空分页结果
+     */
     private PageInfo<NewsDTO> createEmptyPageInfo(PageInfo<News> newsPageInfo) {
         PageInfo<NewsDTO> emptyPage = new PageInfo<>();
         emptyPage.setList(Collections.emptyList());
@@ -246,6 +252,9 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         return emptyPage;
     }
 
+    /**
+     * 转换分页数据
+     */
     private PageInfo<NewsDTO> convertToPageInfo(PageInfo<News> newsPageInfo) {
         List<NewsDTO> dtoList = newsPageInfo.getList().stream()
                 .map(this::convertToDTO)
@@ -260,8 +269,9 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         return dtoPage;
     }
 
-    // core-service/src/main/java/com/example/core/service/impl/NewsServiceImpl.java (继续)
-
+    /**
+     * 参数校验
+     */
     private void validateNewsDTO(NewsDTO dto) {
         if (dto.getNewsName() == null || dto.getNewsName().trim().isEmpty()) {
             throw new RuntimeException("新闻名称不能为空");
@@ -288,30 +298,30 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
             throw new RuntimeException("新闻标签不能为空");
         }
     }
-
+    /**
+     * Entity 转 DTO
+     */
     private NewsDTO convertToDTO(News news) {
         NewsDTO dto = new NewsDTO();
         BeanUtils.copyProperties(news, dto);
-
         if (news.getNewsCategory() != null && !news.getNewsCategory().isEmpty()) {
             dto.setNewsCategory(Arrays.asList(news.getNewsCategory().split(",")));
         } else {
             dto.setNewsCategory(Collections.emptyList());
         }
-
         if (news.getNewsTags() != null && !news.getNewsTags().isEmpty()) {
             dto.setNewsTags(Arrays.asList(news.getNewsTags().split(",")));
         } else {
             dto.setNewsTags(Collections.emptyList());
         }
-
         return dto;
     }
-
+    /**
+     * DTO 转 Entity
+     */
     private News convertToEntity(NewsDTO dto) {
         News news = new News();
         BeanUtils.copyProperties(dto, news);
-
         if (dto.getNewsCategory() != null && !dto.getNewsCategory().isEmpty()) {
             news.setNewsCategory(String.join(",", dto.getNewsCategory()));
         }
@@ -321,7 +331,6 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         if (Boolean.FALSE.equals(dto.getHasImage())) {
             news.setImageUrl("");
         }
-
         return news;
     }
 }

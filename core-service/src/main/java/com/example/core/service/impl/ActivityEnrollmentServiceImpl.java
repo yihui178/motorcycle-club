@@ -1,3 +1,4 @@
+// core-service/src/main/java/com/example/core/service/impl/ActivityEnrollmentServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -10,17 +11,20 @@ import com.example.core.entity.UserRole;
 import com.example.core.mapper.ActivityEnrollmentMapper;
 import com.example.core.service.ActivityEnrollmentService;
 import com.example.core.service.ActivityService;
-import com.example.core.service.NotificationService;  // ✅ 改为本地服务
 import com.example.core.service.RoleService;
 import com.example.core.service.UserRoleService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 活动报名服务实现类
@@ -35,34 +39,16 @@ public class ActivityEnrollmentServiceImpl
 
     private final ActivityEnrollmentMapper enrollmentMapper;
     private final ActivityService activityService;
-    private final NotificationService notificationService;  // ✅ 本地通知服务
     private final RoleService roleService;
     private final UserRoleService userRoleService;
+    private final KafkaTemplate<String, String> kafkaTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     // 常量定义
     private static final String STATUS_PENDING = "PENDING";
     private static final String STATUS_APPROVED = "APPROVED";
     private static final String STATUS_REJECTED = "REJECTED";
     private static final String NOTIFICATION_TYPE_ACTIVITY = "ACTIVITY";
-
-    // ========== 统计已通过的报名人数 ==========
-    private long countApprovedEnrollments(Long activityId) {
-        return this.lambdaQuery()
-                .eq(ActivityEnrollment::getActivityId, activityId)
-                .eq(ActivityEnrollment::getEnrollmentStatus, STATUS_APPROVED)
-                .count();
-    }
-
-    // ========== 更新活动报名人数 ==========
-    private void updateActivityParticipants(Long activityId) {
-        Activity activity = activityService.getById(activityId);
-        if (activity != null) {
-            long approvedCount = countApprovedEnrollments(activityId);
-            activity.setCurrentParticipants((int) approvedCount);
-            activityService.updateById(activity);
-            log.info("更新活动报名人数: activityId={}, count={}", activityId, approvedCount);
-        }
-    }
 
     // ========== 报名操作 ==========
     @Override
@@ -107,29 +93,27 @@ public class ActivityEnrollmentServiceImpl
             return HttpResult.error(500, "报名失败");
         }
 
-        // 5. ✅ 通知所有管理员审核（直接调用本地服务）
+        // 5. ✅ 通知所有管理员审核（通过 Kafka）
         try {
             List<Long> adminIds = getAllAdminUserIds();
             if (!adminIds.isEmpty()) {
-                String title = "新的活动报名";
-                String content = String.format(
+                Map<String, Object> message = new HashMap<>();
+                message.put("userIds", adminIds);
+                message.put("title", "新的活动报名");
+                message.put("content", String.format(
                         "%s 报名了活动【%s】，请及时审核",
                         dto.getMemberName(),
                         activity.getActivityName()
-                );
+                ));
+                message.put("type", NOTIFICATION_TYPE_ACTIVITY);
+                message.put("isBatch", true);
 
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
-                        adminIds,
-                        title,
-                        content,
-                        NOTIFICATION_TYPE_ACTIVITY
-                );
-
-                log.info("✅ 已通知 {} 位管理员审核活动报名", adminIds.size());
+                String json = objectMapper.writeValueAsString(message);
+                kafkaTemplate.send("notification-topic", json);
+                log.info("✅ 已发送审核通知到 Kafka: {} 位管理员", adminIds.size());
             }
         } catch (Exception e) {
-            log.error("❌ 通知管理员失败", e);
+            log.error("❌ 发送 Kafka 通知失败", e);
         }
 
         return HttpResult.ok("报名成功，请等待审核");
@@ -168,27 +152,25 @@ public class ActivityEnrollmentServiceImpl
         // 6. 更新活动报名人数
         updateActivityParticipants(enrollment.getActivityId());
 
-        // 7. ✅ 发送审核结果通知给报名者（直接调用本地服务）
+        // 7. ✅ 发送审核结果通知（通过 Kafka）
         if (enrollment.getMemberId() != null) {
             try {
-                String title = STATUS_APPROVED.equals(status) ? "报名审核通过" : "报名审核未通过";
-                String content = String.format(
+                Map<String, Object> message = new HashMap<>();
+                message.put("userId", enrollment.getMemberId());
+                message.put("title", STATUS_APPROVED.equals(status) ? "报名审核通过" : "报名审核未通过");
+                message.put("content", String.format(
                         "您报名的活动【%s】%s",
                         activity != null ? activity.getActivityName() : "未知活动",
                         STATUS_APPROVED.equals(status) ? "已通过审核，请按时参加" : "未通过审核"
-                );
+                ));
+                message.put("type", NOTIFICATION_TYPE_ACTIVITY);
+                message.put("isBatch", false);
 
-                // ✅ 直接调用本地 NotificationService
-                notificationService.sendNotification(
-                        enrollment.getMemberId(),
-                        title,
-                        content,
-                        NOTIFICATION_TYPE_ACTIVITY
-                );
-
-                log.info("✅ 已发送审核结果通知: enrollmentId={}, status={}", enrollmentId, status);
+                String json = objectMapper.writeValueAsString(message);
+                kafkaTemplate.send("notification-topic", json);
+                log.info("✅ 已发送审核通知到 Kafka: enrollmentId={}, status={}", enrollmentId, status);
             } catch (Exception e) {
-                log.error("❌ 发送审核通知失败", e);
+                log.error("❌ 发送 Kafka 通知失败", e);
             }
         }
 
@@ -207,8 +189,33 @@ public class ActivityEnrollmentServiceImpl
         return enrollmentMapper.selectByMemberId(memberId);
     }
 
+    // ========== 私有辅助方法 ==========
+
     /**
-     * 获取所有管理员的用户ID（直接查询数据库）
+     * 统计已通过的报名人数
+     */
+    private long countApprovedEnrollments(Long activityId) {
+        return this.lambdaQuery()
+                .eq(ActivityEnrollment::getActivityId, activityId)
+                .eq(ActivityEnrollment::getEnrollmentStatus, STATUS_APPROVED)
+                .count();
+    }
+
+    /**
+     * 更新活动报名人数
+     */
+    private void updateActivityParticipants(Long activityId) {
+        Activity activity = activityService.getById(activityId);
+        if (activity != null) {
+            long approvedCount = countApprovedEnrollments(activityId);
+            activity.setCurrentParticipants((int) approvedCount);
+            activityService.updateById(activity);
+            log.info("更新活动报名人数: activityId={}, count={}", activityId, approvedCount);
+        }
+    }
+
+    /**
+     * 获取所有管理员的用户ID
      */
     private List<Long> getAllAdminUserIds() {
         // 1. 查询管理员角色（admin 和 super）

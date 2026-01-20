@@ -1,3 +1,4 @@
+// core-service/src/main/java/com/example/core/service/impl/MemberServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -8,9 +9,9 @@ import com.example.core.entity.Role;
 import com.example.core.entity.UserRole;
 import com.example.core.mapper.MemberMapper;
 import com.example.core.service.MemberService;
-import com.example.core.service.NotificationService;  // ✅ 添加本地通知服务
 import com.example.core.service.RoleService;
 import com.example.core.service.UserRoleService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
@@ -19,10 +20,13 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 会员服务实现类
@@ -36,9 +40,10 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
 
     private final MemberMapper memberMapper;
     private final CacheManager cacheManager;
-    private final NotificationService notificationService;  // ✅ 替换 ContentServiceClient
     private final RoleService roleService;
     private final UserRoleService userRoleService;
+    private final KafkaTemplate<String, String> kafkaTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Override
     public PageInfo<MemberDTO> pageMembersWithDTO(int page, int pageSize, String keyword) {
@@ -66,33 +71,39 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
             return HttpResult.error(500, "新增会员失败");
         }
 
-        // ✅ 1. 发送欢迎通知给新会员（直接调用本地服务）
+        // ✅ 1. 发送欢迎通知给新会员（通过 Kafka）
         try {
-            notificationService.sendNotification(
-                    dto.getUserId(),
-                    "欢迎加入俱乐部！",
-                    String.format(
-                            "恭喜 %s 成为俱乐部正式会员！您现在可以参加各类活动、报名课程，享受会员专属权益。",
-                            dto.getMemberName()
-                    ),
-                    "SYSTEM"
-            );
-            log.info("✅ 已发送欢迎通知给新会员: userId={}", dto.getUserId());
+            Map<String, Object> message = new HashMap<>();
+            message.put("userId", dto.getUserId());
+            message.put("title", "欢迎加入俱乐部！");
+            message.put("content", String.format(
+                    "恭喜 %s 成为俱乐部正式会员！您现在可以参加各类活动、报名课程，享受会员专属权益。",
+                    dto.getMemberName()
+            ));
+            message.put("type", "SYSTEM");
+            message.put("isBatch", false);
+
+            String json = objectMapper.writeValueAsString(message);
+            kafkaTemplate.send("notification-topic", json);
+            log.info("✅ 已发送欢迎通知到 Kafka: userId={}", dto.getUserId());
         } catch (Exception e) {
             log.error("❌ 发送欢迎通知失败", e);
         }
 
-        // ✅ 2. 通知所有管理员（直接调用本地服务）
+        // ✅ 2. 通知所有管理员（通过 Kafka）
         try {
             List<Long> adminIds = getAllAdminUserIds();
             if (!adminIds.isEmpty()) {
-                notificationService.batchSendNotifications(
-                        adminIds,
-                        "新会员加入",
-                        String.format("新会员【%s】已加入俱乐部", dto.getMemberName()),
-                        "SYSTEM"
-                );
-                log.info("✅ 已通知 {} 位管理员新会员加入", adminIds.size());
+                Map<String, Object> message = new HashMap<>();
+                message.put("userIds", adminIds);
+                message.put("title", "新会员加入");
+                message.put("content", String.format("新会员【%s】已加入俱乐部", dto.getMemberName()));
+                message.put("type", "SYSTEM");
+                message.put("isBatch", true);
+
+                String json = objectMapper.writeValueAsString(message);
+                kafkaTemplate.send("notification-topic", json);
+                log.info("✅ 已通知 {} 位管理员", adminIds.size());
             }
         } catch (Exception e) {
             log.error("❌ 通知管理员失败", e);
@@ -139,15 +150,18 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
 
         clearMemberCache(member.getUserId());
 
-        // ✅ 发送会员资格取消通知（直接调用本地服务）
+        // ✅ 发送会员资格取消通知（通过 Kafka）
         try {
-            notificationService.sendNotification(
-                    member.getUserId(),
-                    "会员资格已取消",
-                    "您的俱乐部会员资格已被取消，如有疑问请联系管理员。",
-                    "SYSTEM"
-            );
-            log.info("✅ 已发送会员资格取消通知: userId={}", member.getUserId());
+            Map<String, Object> message = new HashMap<>();
+            message.put("userId", member.getUserId());
+            message.put("title", "会员资格已取消");
+            message.put("content", "您的俱乐部会员资格已被取消，如有疑问请联系管理员。");
+            message.put("type", "SYSTEM");
+            message.put("isBatch", false);
+
+            String json = objectMapper.writeValueAsString(message);
+            kafkaTemplate.send("notification-topic", json);
+            log.info("✅ 已发送取消通知到 Kafka: userId={}", member.getUserId());
         } catch (Exception e) {
             log.error("❌ 发送取消通知失败", e);
         }
@@ -155,8 +169,21 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
         return HttpResult.ok("删除成功");
     }
 
+    @Override
+    @Cacheable(value = "user:member:status", key = "#userId")
+    public Boolean isUserMember(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        return this.lambdaQuery()
+                .eq(Member::getUserId, userId)
+                .exists();
+    }
+
+    // ========== 私有辅助方法 ==========
+
     /**
-     * 本地方法：直接查询数据库获取所有管理员ID
+     * 获取所有管理员的用户ID
      */
     private List<Long> getAllAdminUserIds() {
         // 1. 查询管理员角色（admin 和 super）
@@ -184,6 +211,9 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
                 .toList();
     }
 
+    /**
+     * 清除会员缓存
+     */
     private void clearMemberCache(Long userId) {
         if (userId == null) {
             return;
@@ -196,26 +226,21 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
         }
     }
 
+    /**
+     * Entity 转 DTO
+     */
     private MemberDTO toDTO(Member member) {
         MemberDTO dto = new MemberDTO();
         BeanUtils.copyProperties(member, dto);
         return dto;
     }
 
+    /**
+     * DTO 转 Entity
+     */
     private Member toEntity(MemberDTO dto) {
         Member member = new Member();
         BeanUtils.copyProperties(dto, member);
         return member;
-    }
-
-    @Override
-    @Cacheable(value = "user:member:status", key = "#userId")
-    public Boolean isUserMember(Long userId) {
-        if (userId == null) {
-            return false;
-        }
-        return this.lambdaQuery()
-                .eq(Member::getUserId, userId)
-                .exists();
     }
 }

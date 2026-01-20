@@ -14,3 +14,6 @@ spring:
           - data-id: jwt-common.yml
             group: DEFAULT_GROUP
             refresh: true
+          - data-id: kafka-common.yml
+            group: DEFAULT_GROUP
+            refresh: true

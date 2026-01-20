@@ -10,16 +10,20 @@ import com.example.core.mapper.ActivityMapper;
 import com.example.core.service.ActivityService;
 import com.example.core.service.MemberService;
 import com.example.core.service.NotificationService;  // ✅ 添加本地通知服务
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +38,8 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> i
     private final ActivityMapper activityMapper;
     private final NotificationService notificationService;  // ✅ 替换 ContentServiceClient
     private final MemberService memberService;
+    private final KafkaTemplate<String, String> kafkaTemplate;  // ✅ 注入 Kafka
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     // ========== 查询操作 ==========
 
@@ -71,31 +77,21 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity> i
             return HttpResult.error(500, "新增活动失败");
         }
 
-        // ✅ 通知所有会员新活动发布（直接调用本地服务）
+        // ✅ 发送通知（通过 Kafka）
         try {
             List<Long> memberUserIds = memberService.list().stream()
                     .map(Member::getUserId)
                     .toList();
-
             if (!memberUserIds.isEmpty()) {
-                String title = "新活动发布通知";
-                String content = String.format(
-                        "新活动【%s】已发布！活动类型：%s，开始时间：%s，地点：%s",
-                        activity.getActivityName(),
-                        activity.getActivityType(),
-                        activity.getStartTime(),
-                        activity.getLocation()
-                );
-
-                // ✅ 直接调用本地 NotificationService
-                notificationService.batchSendNotifications(
-                        memberUserIds,
-                        title,
-                        content,
-                        "ACTIVITY"
-                );
-
-                log.info("✅ 已通知 {} 位会员新活动发布: {}", memberUserIds.size(), activity.getActivityName());
+                Map<String, Object> message = new HashMap<>();
+                message.put("userIds", memberUserIds);
+                message.put("title", "新活动发布通知");
+                message.put("content", String.format("新活动【%s】已发布！", activity.getActivityName()));
+                message.put("type", "ACTIVITY");
+                message.put("isBatch", true);
+                String json = objectMapper.writeValueAsString(message);
+                kafkaTemplate.send("notification-topic", json);
+                log.info("✅ 已发送活动通知: {} 位会员", memberUserIds.size());
             }
         } catch (Exception e) {
             log.error("❌ 发送活动通知失败", e);
