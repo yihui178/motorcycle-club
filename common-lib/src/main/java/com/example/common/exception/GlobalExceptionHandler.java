@@ -10,6 +10,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.stream.Collectors;
@@ -63,6 +64,12 @@ public class GlobalExceptionHandler {
   public HttpResult<Void> handleMaxUploadSizeExceededException(MaxUploadSizeExceededException e) {
     log.warn("⚠️ 文件大小超限: {}", e.getMessage());
     return HttpResult.error(400, "文件大小超过限制");
+  }
+  // 不处理 SSE 超时异常
+  @ExceptionHandler(AsyncRequestTimeoutException.class)
+  public void handleAsyncRequestTimeout(AsyncRequestTimeoutException ex) {
+    // SSE 超时是正常行为，不做任何处理
+    // 前端会自动重连
   }
 
   // ✅ 添加：通用异常兜底
