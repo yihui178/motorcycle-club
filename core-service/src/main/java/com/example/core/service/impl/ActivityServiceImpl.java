@@ -1,4 +1,3 @@
-// core-service/src/main/java/com/example/core/service/impl/ActivityServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -6,11 +5,10 @@ import com.example.common.exception.SpringException;
 import com.example.common.result.HttpResult;
 import com.example.core.dto.ActivityDTO;
 import com.example.core.entity.Activity;
-import com.example.core.entity.Member;
 import com.example.core.mapper.ActivityMapper;
-import com.example.core.mq.NotificationProducer;  // ✅ 改为 MQ 生产者
+import com.example.core.mq.NotificationUtil;
 import com.example.core.service.ActivityService;
-import com.example.core.service.MemberService;
+import com.example.core.service.MemberService;  // ✅ 添加
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
@@ -34,7 +32,7 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
         implements ActivityService {
 
     private final ActivityMapper activityMapper;
-    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
+    private final NotificationUtil notificationUtil;
     private final MemberService memberService;
 
     // ========== 查询操作 ==========
@@ -62,10 +60,7 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HttpResult<String> addActivity(ActivityDTO dto) {
-        validateActivityDTO(dto);
-
         Activity activity = convertToEntity(dto);
-        // 初始报名人数为0
         activity.setCurrentParticipants(0);
 
         boolean success = this.save(activity);
@@ -73,37 +68,22 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
             return HttpResult.error(500, "新增活动失败");
         }
 
-        // ✅ 通过 MQ 异步批量通知所有会员新活动发布
-        try {
-            List<Long> memberUserIds = memberService.list().stream()
-                    .map(Member::getUserId)
-                    .toList();
+        // ✅ 先获取所有会员的用户ID
+        List<Long> memberUserIds = memberService.getAllMemberUserIds();
 
-            if (!memberUserIds.isEmpty()) {
-                String title = "新活动发布通知";
-                String content = String.format(
-                        "新活动【%s】已发布！活动类型：%s，开始时间：%s，地点：%s",
+        // ✅ 批量通知所有会员（传入会员用户ID列表）
+        notificationUtil.notifyAllMembers(
+                memberUserIds,  // ✅ 添加这个参数
+                "新活动发布通知",
+                String.format("新活动【%s】已发布！活动类型：%s，开始时间：%s，地点：%s",
                         activity.getActivityName(),
                         activity.getActivityType(),
                         activity.getStartTime(),
-                        activity.getLocation()
-                );
+                        activity.getLocation()),
+                "ACTIVITY"
+        );
 
-                // ✅ 通过 MQ 批量发送通知
-                notificationProducer.batchSendNotifications(
-                        memberUserIds,
-                        title,
-                        content,
-                        "ACTIVITY"
-                );
-
-                log.info("✅ 已发送活动通知到 MQ: activityId={}, memberCount={}",
-                        activity.getId(), memberUserIds.size());
-            }
-        } catch (Exception e) {
-            log.error("❌ 发送活动通知到 MQ 失败", e);
-        }
-
+        log.info("✅ 新活动已发布并通知 {} 位会员: {}", memberUserIds.size(), activity.getActivityName());
         return HttpResult.ok("新增成功");
     }
 
@@ -119,8 +99,6 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
             return HttpResult.error(404, "活动不存在");
         }
 
-        validateActivityDTO(dto);
-
         Activity activity = convertToEntity(dto);
         // 保留当前报名人数
         activity.setCurrentParticipants(existingActivity.getCurrentParticipants());
@@ -130,6 +108,7 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
             return HttpResult.error(500, "更新活动失败");
         }
 
+        log.info("✅ 活动信息已更新: {}", activity.getActivityName());
         return HttpResult.ok("更新成功");
     }
 
@@ -155,6 +134,7 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
             return HttpResult.error(500, "删除活动失败");
         }
 
+        log.info("✅ 活动已删除: {}", existingActivity.getActivityName());
         return HttpResult.ok("删除成功");
     }
 
@@ -188,27 +168,6 @@ public class ActivityServiceImpl extends ServiceImpl<ActivityMapper, Activity>
         dtoPage.setTotal(activityPageInfo.getTotal());
         dtoPage.setPages(activityPageInfo.getPages());
         return dtoPage;
-    }
-
-    /**
-     * 参数校验
-     */
-    private void validateActivityDTO(ActivityDTO dto) {
-        if (dto.getActivityName() == null || dto.getActivityName().trim().isEmpty()) {
-            throw new SpringException("活动名称不能为空", 400);
-        }
-        if (dto.getActivityType() == null || dto.getActivityType().trim().isEmpty()) {
-            throw new SpringException("活动类型不能为空", 400);
-        }
-        if (dto.getDescription() == null || dto.getDescription().trim().isEmpty()) {
-            throw new SpringException("活动描述不能为空", 400);
-        }
-        if (dto.getStartTime() == null) {
-            throw new SpringException("开始时间不能为空", 400);
-        }
-        if (dto.getLocation() == null || dto.getLocation().trim().isEmpty()) {
-            throw new SpringException("活动地点不能为空", 400);
-        }
     }
 
     /**

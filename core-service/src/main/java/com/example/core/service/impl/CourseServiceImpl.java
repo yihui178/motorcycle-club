@@ -8,9 +8,8 @@ import com.example.core.dto.CourseDTO;
 import com.example.core.entity.Activity;
 import com.example.core.entity.Course;
 import com.example.core.entity.Highlight;
-import com.example.core.entity.Member;
 import com.example.core.mapper.CourseMapper;
-import com.example.core.mq.NotificationProducer;  // ✅ 改为 RocketMQ 生产者
+import com.example.core.mq.NotificationUtil;  // ✅ 改为 NotificationUtil
 import com.example.core.service.ActivityService;
 import com.example.core.service.CourseService;
 import com.example.core.service.MemberService;
@@ -38,9 +37,9 @@ import java.util.stream.Collectors;
 public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> implements CourseService {
 
     private final CourseMapper courseMapper;
-    private final MemberService memberService;
-    private final NotificationProducer notificationProducer;  // ✅ 改为 RocketMQ 生产者
+    private final NotificationUtil notificationUtil;
     private final ActivityService activityService;
+    private final MemberService memberService;
 
     @Override
     public PageInfo<CourseDTO> pageCoursesWithDTO(int page, int pageSize, String keyword) {
@@ -95,9 +94,20 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
         // 自动创建对应的培训活动
         createTrainingActivity(course);
 
-        // ✅ 通过 RocketMQ 异步通知所有会员新课程上线
-        notifyMembersAboutNewCourse(course);
+        // 先获取所有会员的用户ID
+        List<Long> memberUserIds = memberService.getAllMemberUserIds();
 
+        // 批量通知所有会员（传入会员用户ID列表）
+        notificationUtil.notifyAllMembers(
+                memberUserIds,
+                "新课程上线通知",
+                String.format("新课程【%s】已上线！%s，%s",
+                        course.getCourseName(),
+                        course.getCategory(),
+                        course.getOnline() ? "线上授课" : "线下实操"),
+                "COURSE"
+        );
+        log.info("新课程已上线并通知 {} 位会员: {}", memberUserIds.size(), course.getCourseName());
         return HttpResult.ok("新增成功");
     }
 
@@ -244,40 +254,6 @@ public class CourseServiceImpl extends ServiceImpl<CourseMapper, Course> impleme
             }
         } catch (Exception e) {
             log.error("❌ 更新培训活动失败", e);
-        }
-    }
-
-    /**
-     * ✅ 通过 RocketMQ 通知所有会员新课程上线
-     */
-    private void notifyMembersAboutNewCourse(Course course) {
-        try {
-            List<Long> memberUserIds = memberService.list().stream()
-                    .map(Member::getUserId)
-                    .toList();
-
-            if (!memberUserIds.isEmpty()) {
-                String title = "新课程上线通知";
-                String content = String.format(
-                        "新课程【%s】已上线！%s，%s",
-                        course.getCourseName(),
-                        course.getCategory(),
-                        course.getOnline() ? "线上授课" : "线下实操"
-                );
-
-                // ✅ 通过 RocketMQ 批量发送通知
-                notificationProducer.batchSendNotifications(
-                        memberUserIds,
-                        title,
-                        content,
-                        "COURSE"
-                );
-
-                log.info("✅ 已发送课程通知到 MQ: courseId={}, memberCount={}",
-                        course.getId(), memberUserIds.size());
-            }
-        } catch (Exception e) {
-            log.error("❌ 发送课程通知到 MQ 失败", e);
         }
     }
 

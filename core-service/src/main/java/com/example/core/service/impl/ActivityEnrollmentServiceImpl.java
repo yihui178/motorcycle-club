@@ -6,14 +6,10 @@ import com.example.common.result.HttpResult;
 import com.example.core.dto.ActivityEnrollmentDTO;
 import com.example.core.entity.Activity;
 import com.example.core.entity.ActivityEnrollment;
-import com.example.core.entity.Role;
-import com.example.core.entity.UserRole;
 import com.example.core.mapper.ActivityEnrollmentMapper;
-import com.example.core.mq.NotificationProducer;  // ✅ 改为 MQ 生产者
+import com.example.core.mq.NotificationUtil;
 import com.example.core.service.ActivityEnrollmentService;
 import com.example.core.service.ActivityService;
-import com.example.core.service.RoleService;
-import com.example.core.service.UserRoleService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -36,9 +32,7 @@ public class ActivityEnrollmentServiceImpl
 
     private final ActivityEnrollmentMapper enrollmentMapper;
     private final ActivityService activityService;
-    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
-    private final RoleService roleService;
-    private final UserRoleService userRoleService;
+    private final NotificationUtil notificationUtil;
 
     // 常量定义
     private static final String STATUS_PENDING = "PENDING";
@@ -108,31 +102,14 @@ public class ActivityEnrollmentServiceImpl
             return HttpResult.error(500, "报名失败");
         }
 
-        // 5. ✅ 通过 MQ 异步批量通知所有管理员审核
-        try {
-            List<Long> adminIds = getAllAdminUserIds();
-            if (!adminIds.isEmpty()) {
-                String title = "新的活动报名";
-                String content = String.format(
-                        "%s 报名了活动【%s】，请及时审核",
+        // 5. ✅ 通过 NotificationUtil 异步通知所有管理员（一行搞定）
+        notificationUtil.notifyAllAdmins(
+                "新的活动报名",
+                String.format("%s 报名了活动【%s】，请及时审核",
                         dto.getMemberName(),
-                        activity.getActivityName()
-                );
-
-                // ✅ 通过 MQ 发送批量通知
-                notificationProducer.batchSendNotifications(
-                        adminIds,
-                        title,
-                        content,
-                        NOTIFICATION_TYPE_ACTIVITY
-                );
-
-                log.info("✅ 已发送报名审核通知到 MQ: enrollmentId={}, adminCount={}",
-                        enrollment.getId(), adminIds.size());
-            }
-        } catch (Exception e) {
-            log.error("❌ 发送报名审核通知到 MQ 失败", e);
-        }
+                        activity.getActivityName()),
+                NOTIFICATION_TYPE_ACTIVITY
+        );
 
         return HttpResult.ok("报名成功，请等待审核");
     }
@@ -170,29 +147,16 @@ public class ActivityEnrollmentServiceImpl
         // 6. 更新活动报名人数
         updateActivityParticipants(enrollment.getActivityId());
 
-        // 7. ✅ 通过 MQ 异步发送审核结果通知给报名者
+        // 7. ✅ 通过 NotificationUtil 发送审核结果通知（简化）
         if (enrollment.getMemberId() != null) {
-            try {
-                String title = STATUS_APPROVED.equals(status) ? "报名审核通过" : "报名审核未通过";
-                String content = String.format(
-                        "您报名的活动【%s】%s",
-                        activity != null ? activity.getActivityName() : "未知活动",
-                        STATUS_APPROVED.equals(status) ? "已通过审核，请按时参加" : "未通过审核"
-                );
-
-                // ✅ 通过 MQ 发送通知
-                notificationProducer.sendNotification(
-                        enrollment.getMemberId(),
-                        title,
-                        content,
-                        NOTIFICATION_TYPE_ACTIVITY
-                );
-
-                log.info("✅ 已发送审核结果通知到 MQ: enrollmentId={}, status={}",
-                        enrollmentId, status);
-            } catch (Exception e) {
-                log.error("❌ 发送审核通知到 MQ 失败", e);
-            }
+            notificationUtil.send(
+                    enrollment.getMemberId(),
+                    STATUS_APPROVED.equals(status) ? "报名审核通过" : "报名审核未通过",
+                    String.format("您报名的活动【%s】%s",
+                            activity != null ? activity.getActivityName() : "未知活动",
+                            STATUS_APPROVED.equals(status) ? "已通过审核，请按时参加" : "未通过审核"),
+                    NOTIFICATION_TYPE_ACTIVITY
+            );
         }
 
         String message = STATUS_APPROVED.equals(status) ? "审核通过" : "审核拒绝";
@@ -210,32 +174,4 @@ public class ActivityEnrollmentServiceImpl
         return enrollmentMapper.selectByMemberId(memberId);
     }
 
-    /**
-     * 获取所有管理员的用户ID
-     */
-    private List<Long> getAllAdminUserIds() {
-        // 1. 查询管理员角色（admin 和 super）
-        List<Role> adminRoles = roleService.lambdaQuery()
-                .in(Role::getCode, "admin", "super")
-                .list();
-
-        if (adminRoles.isEmpty()) {
-            log.warn("⚠️ 未找到管理员角色");
-            return List.of();
-        }
-
-        // 2. 获取管理员角色的 ID 列表
-        List<Long> adminRoleIds = adminRoles.stream()
-                .map(Role::getId)
-                .toList();
-
-        // 3. 查询所有管理员的 userId
-        return userRoleService.lambdaQuery()
-                .in(UserRole::getRoleId, adminRoleIds)
-                .list()
-                .stream()
-                .map(UserRole::getUserId)
-                .distinct()
-                .toList();
-    }
 }

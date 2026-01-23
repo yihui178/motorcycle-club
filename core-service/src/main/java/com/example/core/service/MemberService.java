@@ -5,6 +5,8 @@ import com.example.core.dto.MemberDTO;
 import com.example.core.entity.Member;
 import com.github.pagehelper.PageInfo;
 
+import java.util.List;
+
 /**
  * 会员服务接口
  * @author yihui
@@ -36,4 +38,8 @@ public interface MemberService extends IService<Member> {
      * @return true=是会员，false=不是会员
      */
     Boolean isUserMember(Long userId);
+    /**
+     * 获取所有会员的用户ID
+     */
+    List<Long> getAllMemberUserIds();
 }

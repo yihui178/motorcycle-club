@@ -5,14 +5,10 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.example.common.result.HttpResult;
 import com.example.core.dto.NewsDTO;
 import com.example.core.entity.News;
-import com.example.core.entity.Role;
 import com.example.core.entity.User;
-import com.example.core.entity.UserRole;
 import com.example.core.mapper.NewsMapper;
-import com.example.core.mq.NotificationProducer;  // ✅ 改为使用 MQ 生产者
+import com.example.core.mq.NotificationUtil;
 import com.example.core.service.NewsService;
-import com.example.core.service.RoleService;
-import com.example.core.service.UserRoleService;
 import com.example.core.service.UserService;
 import com.github.pagehelper.Page;
 import com.github.pagehelper.PageHelper;
@@ -33,10 +29,8 @@ import java.util.List;
 public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements NewsService {
 
     private final NewsMapper newsMapper;
-    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
+    private final NotificationUtil notificationUtil;
     private final UserService userService;
-    private final RoleService roleService;
-    private final UserRoleService userRoleService;
 
     @Override
     public PageInfo<NewsDTO> pageNewsWithDTO(int page, int pageSize, String keyword, String category) {
@@ -75,7 +69,7 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HttpResult<String> addNews(NewsDTO dto, Long userId, boolean isAdmin) {
-        validateNewsDTO(dto);
+        // ✅ 不需要手动校验，Controller 的 @Valid 已经自动校验
 
         News news = convertToEntity(dto);
 
@@ -98,33 +92,15 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
 
         this.save(news);
 
-        // ✅ 如果是会员发布，通过 MQ 异步通知所有管理员
+        // 如果是会员发布，通知所有管理员
         if (!isAdmin) {
-            try {
-                List<Long> adminUserIds = getAllAdminUserIds();
-
-                if (!adminUserIds.isEmpty()) {
-                    String title = "新动态待审核";
-                    String content = String.format(
-                            "%s 发布了新动态【%s】，请及时审核",
+            notificationUtil.notifyAllAdmins(
+                    "新动态待审核",
+                    String.format("%s 发布了新动态【%s】，请及时审核",
                             news.getCreatorName(),
-                            news.getNewsName()
-                    );
-
-                    // ✅ 通过 MQ 批量发送通知
-                    notificationProducer.batchSendNotifications(
-                            adminUserIds,
-                            title,
-                            content,
-                            "NEWS"
-                    );
-
-                    log.info("✅ 已发送审核通知到 MQ: newsId={}, adminCount={}",
-                            news.getId(), adminUserIds.size());
-                }
-            } catch (Exception e) {
-                log.error("❌ 发送审核通知到 MQ 失败", e);
-            }
+                            news.getNewsName()),
+                    "NEWS"
+            );
         }
 
         return HttpResult.ok(isAdmin ? "发布成功" : "提交成功，请等待审核");
@@ -144,30 +120,16 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         news.setStatus("approve".equals(action) ? "approved" : "rejected");
         this.updateById(news);
 
-        // ✅ 通过 MQ 异步发送审核结果通知给创建者
+        // 发送审核结果通知给创建者
         if (news.getCreatorId() != null) {
-            try {
-                String title = "approve".equals(action) ? "动态审核通过" : "动态审核未通过";
-                String content = String.format(
-                        "您发布的动态【%s】%s",
-                        news.getNewsName(),
-                        "approve".equals(action)
-                                ? "已通过审核并发布"
-                                : "未通过审核，请修改后重新提交"
-                );
-
-                // ✅ 通过 MQ 发送通知
-                notificationProducer.sendNotification(
-                        news.getCreatorId(),
-                        title,
-                        content,
-                        "NEWS"
-                );
-
-                log.info("✅ 已发送审核结果通知到 MQ: newsId={}, action={}", newsId, action);
-            } catch (Exception e) {
-                log.error("❌ 发送审核通知到 MQ 失败", e);
-            }
+            notificationUtil.send(
+                    news.getCreatorId(),
+                    "approve".equals(action) ? "动态审核通过" : "动态审核未通过",
+                    String.format("您发布的动态【%s】%s",
+                            news.getNewsName(),
+                            "approve".equals(action) ? "已通过审核并发布" : "未通过审核，请修改后重新提交"),
+                    "NEWS"
+            );
         }
 
         return HttpResult.ok("审核成功");
@@ -176,6 +138,7 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
     @Override
     @Transactional(rollbackFor = Exception.class)
     public HttpResult<String> updateNews(NewsDTO dto) {
+
         if (dto.getId() == null) {
             return HttpResult.error(400, "新闻ID不能为空");
         }
@@ -184,8 +147,6 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         if (existingNews == null || Boolean.TRUE.equals(existingNews.getDeleted())) {
             return HttpResult.error(404, "新闻不存在");
         }
-
-        validateNewsDTO(dto);
 
         News news = convertToEntity(dto);
         news.setDeleted(existingNews.getDeleted());
@@ -216,32 +177,6 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
     // ========== 私有辅助方法 ==========
 
     /**
-     * 获取所有管理员的用户ID
-     */
-    private List<Long> getAllAdminUserIds() {
-        List<Role> adminRoles = roleService.lambdaQuery()
-                .in(Role::getCode, "admin", "super")
-                .list();
-
-        if (adminRoles.isEmpty()) {
-            log.warn("⚠️ 未找到管理员角色");
-            return List.of();
-        }
-
-        List<Long> adminRoleIds = adminRoles.stream()
-                .map(Role::getId)
-                .toList();
-
-        return userRoleService.lambdaQuery()
-                .in(UserRole::getRoleId, adminRoleIds)
-                .list()
-                .stream()
-                .map(UserRole::getUserId)
-                .distinct()
-                .toList();
-    }
-
-    /**
      * 创建空分页结果
      */
     private PageInfo<NewsDTO> createEmptyPageInfo(PageInfo<News> newsPageInfo) {
@@ -269,36 +204,6 @@ public class NewsServiceImpl extends ServiceImpl<NewsMapper, News> implements Ne
         dtoPage.setTotal(newsPageInfo.getTotal());
         dtoPage.setPages(newsPageInfo.getPages());
         return dtoPage;
-    }
-
-    /**
-     * 校验新闻 DTO
-     */
-    private void validateNewsDTO(NewsDTO dto) {
-        if (dto.getNewsName() == null || dto.getNewsName().trim().isEmpty()) {
-            throw new RuntimeException("新闻名称不能为空");
-        }
-        if (dto.getNewsName().length() > 20) {
-            throw new RuntimeException("新闻名称不能超过20个字");
-        }
-        if (dto.getNewsContent() == null || dto.getNewsContent().trim().isEmpty()) {
-            throw new RuntimeException("新闻内容不能为空");
-        }
-        if (dto.getNewsContent().length() > 200) {
-            throw new RuntimeException("新闻内容不能超过200个字");
-        }
-        if (dto.getNewsCategory() == null || dto.getNewsCategory().isEmpty()) {
-            throw new RuntimeException("新闻分类不能为空");
-        }
-        if (dto.getNewsDescription() == null || dto.getNewsDescription().trim().isEmpty()) {
-            throw new RuntimeException("新闻简介不能为空");
-        }
-        if (dto.getHasImage() == null) {
-            throw new RuntimeException("是否有配图不能为空");
-        }
-        if (dto.getNewsTags() == null || dto.getNewsTags().isEmpty()) {
-            throw new RuntimeException("新闻标签不能为空");
-        }
     }
 
     /**

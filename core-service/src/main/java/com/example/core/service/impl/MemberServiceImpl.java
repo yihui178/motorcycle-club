@@ -1,17 +1,12 @@
-// core-service/src/main/java/com/example/core/service/impl/MemberServiceImpl.java
 package com.example.core.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.example.common.result.HttpResult;
 import com.example.core.dto.MemberDTO;
 import com.example.core.entity.Member;
-import com.example.core.entity.Role;
-import com.example.core.entity.UserRole;
 import com.example.core.mapper.MemberMapper;
-import com.example.core.mq.NotificationProducer;  // ✅ 改为使用 MQ 生产者
+import com.example.core.mq.NotificationUtil;
 import com.example.core.service.MemberService;
-import com.example.core.service.RoleService;
-import com.example.core.service.UserRoleService;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * 会员服务实现类
@@ -37,9 +33,7 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
 
     private final MemberMapper memberMapper;
     private final CacheManager cacheManager;
-    private final NotificationProducer notificationProducer;  // ✅ 改为 MQ 生产者
-    private final RoleService roleService;
-    private final UserRoleService userRoleService;
+    private final NotificationUtil notificationUtil;  // ✅ 恢复注入（现在不会循环依赖了）
 
     @Override
     public PageInfo<MemberDTO> pageMembersWithDTO(int page, int pageSize, String keyword) {
@@ -67,42 +61,27 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
             return HttpResult.error(500, "新增会员失败");
         }
 
-        // ✅ 1. 通过 MQ 异步发送欢迎通知给新会员
-        try {
-            notificationProducer.sendNotification(
-                    dto.getUserId(),
-                    "欢迎加入俱乐部！",
-                    String.format(
-                            "恭喜 %s 成为俱乐部正式会员！您现在可以参加各类活动、报名课程，享受会员专属权益。",
-                            dto.getMemberName()
-                    ),
-                    "SYSTEM"
-            );
-            log.info("✅ 已发送欢迎通知到 MQ: userId={}", dto.getUserId());
-        } catch (Exception e) {
-            log.error("❌ 发送欢迎通知到 MQ 失败", e);
-        }
+        // ✅ 发送欢迎通知给新会员
+        notificationUtil.send(
+                dto.getUserId(),
+                "欢迎加入俱乐部！",
+                String.format("恭喜 %s 成为俱乐部正式会员！您现在可以参加各类活动、报名课程，享受会员专属权益。",
+                        dto.getMemberName()),
+                "SYSTEM"
+        );
 
-        // ✅ 2. 通过 MQ 异步批量通知所有管理员
-        try {
-            List<Long> adminIds = getAllAdminUserIds();
-            if (!adminIds.isEmpty()) {
-                notificationProducer.batchSendNotifications(
-                        adminIds,
-                        "新会员加入",
-                        String.format("新会员【%s】已加入俱乐部", dto.getMemberName()),
-                        "SYSTEM"
-                );
-                log.info("✅ 已发送管理员通知到 MQ: adminCount={}", adminIds.size());
-            }
-        } catch (Exception e) {
-            log.error("❌ 发送管理员通知到 MQ 失败", e);
-        }
+        // ✅ 批量通知所有管理员
+        notificationUtil.notifyAllAdmins(
+                "新会员加入",
+                String.format("新会员【%s】已加入俱乐部", dto.getMemberName()),
+                "SYSTEM"
+        );
 
         return HttpResult.ok("新增成功");
     }
 
     @Override
+    @CacheEvict(value = "user:member:status", key = "#dto.userId")  // ✅ 添加缓存清除
     @Transactional(rollbackFor = Exception.class)
     public HttpResult<String> updateMember(MemberDTO dto) {
         if (dto.getId() == null) {
@@ -121,6 +100,8 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
         if (!this.updateById(toEntity(dto))) {
             return HttpResult.error(500, "更新会员失败");
         }
+
+        log.info("✅ 会员信息已更新: userId={}", dto.getUserId());
         return HttpResult.ok("更新成功");
     }
 
@@ -134,55 +115,24 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
         if (member == null) {
             return HttpResult.error(404, "会员不存在");
         }
+
+        Long userId = member.getUserId();  // ✅ 先保存 userId
+
         if (!this.removeById(memberId)) {
             return HttpResult.error(500, "删除会员失败");
         }
 
-        clearMemberCache(member.getUserId());
+        clearMemberCache(userId);
 
-        // ✅ 通过 MQ 异步发送会员资格取消通知
-        try {
-            notificationProducer.sendNotification(
-                    member.getUserId(),
-                    "会员资格已取消",
-                    "您的俱乐部会员资格已被取消，如有疑问请联系管理员。",
-                    "SYSTEM"
-            );
-            log.info("✅ 已发送取消通知到 MQ: userId={}", member.getUserId());
-        } catch (Exception e) {
-            log.error("❌ 发送取消通知到 MQ 失败", e);
-        }
+        // ✅ 发送会员资格取消通知
+        notificationUtil.send(
+                userId,
+                "会员资格已取消",
+                "您的俱乐部会员资格已被取消，如有疑问请联系管理员。",
+                "SYSTEM"
+        );
 
         return HttpResult.ok("删除成功");
-    }
-
-    /**
-     * 获取所有管理员的用户ID
-     */
-    private List<Long> getAllAdminUserIds() {
-        // 1. 查询管理员角色（admin 和 super）
-        List<Role> adminRoles = roleService.lambdaQuery()
-                .in(Role::getCode, "admin", "super")
-                .list();
-
-        if (adminRoles.isEmpty()) {
-            log.warn("⚠️ 未找到管理员角色");
-            return List.of();
-        }
-
-        // 2. 获取管理员角色的 ID 列表
-        List<Long> adminRoleIds = adminRoles.stream()
-                .map(Role::getId)
-                .toList();
-
-        // 3. 查询所有管理员的 userId
-        return userRoleService.lambdaQuery()
-                .in(UserRole::getRoleId, adminRoleIds)
-                .list()
-                .stream()
-                .map(UserRole::getUserId)
-                .distinct()
-                .toList();
     }
 
     /**
@@ -230,5 +180,16 @@ public class MemberServiceImpl extends ServiceImpl<MemberMapper, Member>
         return this.lambdaQuery()
                 .eq(Member::getUserId, userId)
                 .exists();
+    }
+
+    /**
+     * 获取所有会员的用户ID（供其他服务使用）
+     */
+    @Override
+    public List<Long> getAllMemberUserIds() {
+        return this.list()
+                .stream()
+                .map(Member::getUserId)
+                .collect(Collectors.toList());
     }
 }
